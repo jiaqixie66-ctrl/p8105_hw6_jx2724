@@ -145,28 +145,376 @@ Several cities have confidence intervals that exclude 1, while others have confi
 
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 # Problem 2
 
+```{r}
+library(p8105.datasets)
+data("weather_df")
+
+weather_df
+```
+
+
+```{r}
+bootstrap_results =
+  weather_df |>
+  modelr::bootstrap(n = 5000) |>
+  mutate(
+    models = map(
+      strap,
+      \(df) lm(tmax ~ tmin + prcp, data = df)
+    ),
+    results_glance = map(models, broom::glance),
+    results_tidy = map(models, broom::tidy)
+  )
+```
+
+
+
+```{r}
+r_squared_df =
+  bootstrap_results |>
+  select(.id, results_glance) |>
+  unnest(results_glance) |>
+  select(.id, r.squared)
+
+r_squared_df
+```
+
+
+```{r}
+beta_ratio_df =
+  bootstrap_results |>
+  select(.id, results_tidy) |>
+  unnest(results_tidy) |>
+  filter(term %in% c("tmin", "prcp")) |>
+  select(.id, term, estimate) |>
+  pivot_wider(
+    names_from = term,
+    values_from = estimate
+  ) |>
+  mutate(
+    beta_ratio = tmin / prcp
+  ) |>
+  select(.id, beta_ratio)
+
+beta_ratio_df
+```
+
+
+
+```{r}
+r_squared_df |>
+  ggplot(aes(x = r.squared)) +
+  geom_density(fill = "steelblue", alpha = 0.5) +
+  labs(
+    title = "Bootstrap Distribution of R-squared",
+    x = "R-squared",
+    y = "Density"
+  ) +
+  theme_minimal()
+```
+
+
+```{r}
+beta_ratio_df |>
+  ggplot(aes(x = beta_ratio)) +
+  geom_density(fill = "steelblue", alpha = 0.5) +
+  labs(
+    title = "Bootstrap Distribution of Beta Ratio",
+    x = "Beta 1 / Beta 2",
+    y = "Density"
+  ) +
+  theme_minimal()
+```
+
+
+```{r}
+r_squared_ci =
+  r_squared_df |>
+  summarize(
+    lower_ci = quantile(r.squared, 0.025),
+    upper_ci = quantile(r.squared, 0.975)
+  )
+
+r_squared_ci
+```
+
+
+```{r}
+beta_ratio_ci =
+  beta_ratio_df |>
+  summarize(
+    lower_ci = quantile(beta_ratio, 0.025),
+    upper_ci = quantile(beta_ratio, 0.975)
+  )
+
+beta_ratio_ci
+```
+
+
+```{r}
+bind_rows(
+  r_squared_ci |>
+    mutate(statistic = "R-squared"),
+  beta_ratio_ci |>
+    mutate(statistic = "Beta 1 / Beta 2")
+) |>
+  select(statistic, lower_ci, upper_ci) |>
+  knitr::kable(
+    digits = 4,
+    col.names = c(
+      "Statistic",
+      "2.5% Quantile",
+      "97.5% Quantile"
+    ),
+    caption = "95% Bootstrap Confidence Intervals"
+  )
+```
+
+
+
 # Problem 3
+
+```{r}
+birthweight_df =
+  read_csv(
+    "data/birthweight.csv",
+    show_col_types = FALSE
+  ) |>
+  janitor::clean_names() |>
+  mutate(
+    babysex = factor(
+      babysex,
+      levels = c(1, 2),
+      labels = c("Male", "Female")
+    ),
+    frace = factor(
+      frace,
+      levels = c(1, 2, 3, 4, 8, 9),
+      labels = c(
+        "White", "Black", "Asian",
+        "Puerto Rican", "Other", "Unknown"
+      )
+    ),
+    mrace = factor(
+      mrace,
+      levels = c(1, 2, 3, 4, 8),
+      labels = c(
+        "White", "Black", "Asian",
+        "Puerto Rican", "Other"
+      )
+    ),
+    malform = factor(
+      malform,
+      levels = c(0, 1),
+      labels = c("Absent", "Present")
+    )
+  )
+
+birthweight_df
+```
+
+
+
+```{r}
+birthweight_df |>
+  summarize(
+    across(everything(), ~ sum(is.na(.x)))
+  ) |>
+  pivot_longer(
+    everything(),
+    names_to = "variable",
+    values_to = "missing"
+  )
+```
+
+
+
+```{r}
+dim(birthweight_df)
+```
+
+I proposed a regression model based on factors that may be associated with infant birth weight. The model includes head circumference, birth length, gestational age, infant sex, maternal smoking, pre-pregnancy BMI, and maternal weight gain. These variables were selected based on their plausible relationships with infant growth and birth weight.
+
+
+
+```{r}
+my_model =
+  lm(
+    bwt ~ bhead + blength + gaweeks +
+      babysex + smoken + ppbmi + wtgain,
+    data = birthweight_df
+  )
+
+my_model |>
+  broom::tidy()
+```
+
+```{r}
+birthweight_df |>
+  modelr::add_predictions(my_model) |>
+  modelr::add_residuals(my_model) |>
+  ggplot(aes(x = pred, y = resid)) +
+  geom_point(alpha = 0.3) +
+  geom_hline(
+    yintercept = 0,
+    color = "red",
+    linetype = "dashed"
+  ) +
+  labs(
+    title = "Residuals vs. Fitted Values",
+    x = "Fitted Birthweight (g)",
+    y = "Residuals (g)"
+  ) +
+  theme_minimal()
+```
+
+```{r}
+model_2 =
+  lm(
+    bwt ~ blength + gaweeks,
+    data = birthweight_df
+  )
+
+model_3 =
+  lm(
+    bwt ~ bhead * blength * babysex,
+    data = birthweight_df
+  )
+```
+
+
+
+```{r}
+cv_data =
+  birthweight_df |>
+  drop_na(
+    bwt, bhead, blength, gaweeks,
+    babysex, smoken, ppbmi, wtgain
+  ) |>
+  modelr::crossv_mc(n = 100, test = 0.2) |>
+  mutate(
+    train = map(train, as_tibble),
+    test = map(test, as_tibble)
+  )
+```
+
+```{r}
+cv_results =
+  cv_data |>
+  mutate(
+    proposed_mod = map(
+      train,
+      \(df) lm(
+        bwt ~ bhead + blength + gaweeks +
+          babysex + smoken + ppbmi + wtgain,
+        data = df
+      )
+    ),
+    length_age_mod = map(
+      train,
+      \(df) lm(
+        bwt ~ blength + gaweeks,
+        data = df
+      )
+    ),
+    interaction_mod = map(
+      train,
+      \(df) lm(
+        bwt ~ bhead * blength * babysex,
+        data = df
+      )
+    )
+  ) |>
+  mutate(
+    rmse_proposed = map2_dbl(
+      proposed_mod, test, modelr::rmse
+    ),
+    rmse_length_age = map2_dbl(
+      length_age_mod, test, modelr::rmse
+    ),
+    rmse_interaction = map2_dbl(
+      interaction_mod, test, modelr::rmse
+    )
+  )
+```
+
+```{r}
+cv_rmse =
+  cv_results |>
+  select(starts_with("rmse")) |>
+  pivot_longer(
+    everything(),
+    names_to = "model",
+    values_to = "rmse"
+  ) |>
+  mutate(
+    model = recode(
+      model,
+      rmse_proposed = "Proposed Model",
+      rmse_length_age = "Length and Gestational Age",
+      rmse_interaction = "Interaction Model"
+    )
+  )
+
+cv_rmse |>
+  ggplot(
+    aes(x = model, y = rmse, fill = model)
+  ) +
+  geom_violin(alpha = 0.6) +
+  geom_boxplot(width = 0.15) +
+  labs(
+    title = "Cross-Validated Prediction Error",
+    x = "Model",
+    y = "RMSE (g)"
+  ) +
+  theme_minimal() +
+  theme(
+    legend.position = "none",
+    axis.text.x = element_text(
+      angle = 15,
+      hjust = 1
+    )
+  )
+```
+
+
+```{r}
+cv_rmse |>
+  group_by(model) |>
+  summarize(
+    mean_rmse = mean(rmse),
+    sd_rmse = sd(rmse),
+    .groups = "drop"
+  ) |>
+  arrange(mean_rmse) |>
+  knitr::kable(digits = 2)
+```
+
+
+```{r}
+cv_rmse |>
+  group_by(model) |>
+  summarize(
+    mean_rmse = mean(rmse),
+    sd_rmse = sd(rmse),
+    .groups = "drop"
+  ) |>
+  arrange(mean_rmse) |>
+  knitr::kable(digits = 2)
+```
+
+The proposed model has the lowest average cross-validated RMSE, indicating better predictive performance than the two comparison models. The model using only birth length and gestational age has relatively higher prediction error. Including additional relevant predictors appears to improve birthweight prediction.
+
+
+
+
+
+
+
+
+
+
+
+
